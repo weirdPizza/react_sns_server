@@ -1,11 +1,113 @@
 const express = require('express');
 const router = express.Router(); // 기존 서버랑 연결 안끊기게 해주는 역할
+const oracledb = require("oracledb");
+const multer = require('multer');
+const fs = require("fs");
+const fsPromise = require("fs/promises");
+const { randomUUID } = require("crypto"); // 무작위 문자열? 생성
 require('dotenv').config();
 
 let connection;
 router.setConnection = (conn) => {
     connection = conn;
 }
+
+// uploads 폴더가 없으면 생성
+fs.mkdirSync("uploads/", { recursive: true });
+
+
+// 파일 저장 경로 및 파일명 설정
+const storage = multer.diskStorage({
+    destination: (req, file, cb) => {
+        cb(null, "uploads/");
+    },
+    filename: (req, file, cb) => {
+        // 한글 파일명이 깨지는 환경에서 사용
+        const decodedName = Buffer.from(file.originalname, "latin1").toString("utf8");
+
+        // 파일 이름이 중복되지 않도록 고유한 값 추가
+        cb(null, Date.now() + "-" + randomUUID() + "-" + decodedName);
+    }
+});
+
+const upload = multer({
+    storage,
+    limits: {
+        files: 10, // 파일 개수는 최대 한 번에 10개
+        fileSize: 10 * 1024 * 1024
+    }
+});
+
+// 피드 등록 및 파일 업로드
+router.post("/", upload.array("file"), async (req, res) => {
+    const { userId, title, content } = req.body;
+    const files = req.files || [];
+
+
+    try {
+        // 1. 피드 등록
+        const result = await connection.execute(
+            `INSERT INTO TBL_FEED(ID, USERID, TITLE, CONTENT)
+             VALUES(FEED_SEQ.NEXTVAL, :userId, :title, :content)
+             RETURNING ID INTO :feedId`,
+            //  방금 insert한 값을 되돌려 받는 RETURNING이라 함
+            {
+                userId, title, content, 
+                feedId: {
+                    dir: oracledb.BIND_OUT,
+                    type: oracledb.NUMBER
+                }
+            },
+            { autoCommit: false }
+            // feed 이미지에도 넣어야 해서 일단 commint false해 둠
+        );
+
+        // 2. 방금 등록한 피드의 PK 가져오기
+        const feedId = result.outBinds.feedId[0];
+
+        // 3. 업로드된 파일 정보를 하나씩 DB에 저장
+        for (let file of files) {
+            let filename = file.filename;
+            let destination = file.destination;
+
+            await connection.execute(
+                `INSERT INTO TBL_FEED_IMG
+                 VALUES(FEED_IMG_SEQ.NEXTVAL, :feedId, :filename, :destination)`,
+                [feedId, filename,"/"+destination+filename],
+                { autoCommit: false }
+            );
+        }
+
+        // 4. 모든 INSERT가 성공하면 COMMIT
+        await connection.commit();
+
+        res.json({
+            message: "추가되었습니다.",
+            success: true,
+            feedId: feedId
+        });
+
+    } catch (error) {
+        console.error("error => ", error);
+
+        // 5. 오류가 발생하면 DB 작업을 모두 취소(롤백)
+        if (connection) {
+            await connection.rollback().catch(console.error);
+        }
+
+        // 6. 이미 업로드된 실제 파일들도 삭제
+        for (let file of files) {
+            await fsPromise.unlink(file.path).catch(console.error);
+        }
+
+        res.status(500).json({
+            message: "에러가 발생했습니다.",
+            success: false
+        });
+
+    } 
+});
+
 
 router.get("/:userId", async (req, res) => {
     const {userId} = req.params;

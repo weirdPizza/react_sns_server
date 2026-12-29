@@ -14,6 +14,10 @@ const app = express();
 app.use(cors());
 app.use(express.json())
 
+app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+// static : 외부에서 서버의 어떤 폴더를 볼 수 있게(접근 가능하게 함)
+// 전체 서버에서 관리하는 거니까 해당 코드는 여기에 복붙하는 거
+
 // ejs 설정
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, '.')); // .은 경로
